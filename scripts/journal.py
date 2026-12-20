@@ -18,6 +18,7 @@ import argparse
 import csv
 import datetime as dt
 import json
+import math
 import os
 import re
 import subprocess
@@ -457,12 +458,16 @@ def scan_records(root):
 
 
 def find_record_path(root, rid):
+    rid = (rid or "").strip().upper()
+    if not rid:
+        return None
     for sub in RECORD_DIR.values():
         d = os.path.join(root, "records", sub)
         if not os.path.isdir(d):
             continue
         for fn in os.listdir(d):
-            if fn.startswith(rid + "-") or fn.startswith(rid + "."):
+            fu = fn.upper()
+            if fu.startswith(rid + "-") or fu.startswith(rid + "."):
                 return os.path.join(d, fn)
     return None
 
@@ -471,9 +476,10 @@ def next_record_id(root, rtype):
     prefix = ID_PREFIX[rtype]
     top = 0
     for r in scan_records(root):
-        if r["id"].startswith(prefix + "-"):
+        rid = (r.get("id") or "").strip().upper()
+        if rid.startswith(prefix + "-"):
             try:
-                top = max(top, int(r["id"].split("-")[1]))
+                top = max(top, int(rid.split("-")[1]))
             except (IndexError, ValueError):
                 pass
     return "%s-%04d" % (prefix, top + 1)
@@ -499,6 +505,24 @@ def body_after_title(raw):
     return (raw or "").strip()
 
 
+def _is_income_kind(kind):
+    k = (kind or "").strip().lower()
+    return k.startswith("inc") or k in ("revenue", "收入")
+
+
+def row_amount(row):
+    """把 amount 列安全转成有限浮点数；非法/空值按 0 处理，保证汇总命令不崩溃。"""
+    raw = row.get("amount")
+    s = "" if raw is None else str(raw).replace(",", "").strip()
+    if not s:
+        return 0.0
+    try:
+        v = float(s)
+    except (TypeError, ValueError):
+        return 0.0
+    return v if math.isfinite(v) else 0.0
+
+
 def collect_facts(root, tracker):
     recs = scan_records(root)
     days = scan_days(root)
@@ -513,18 +537,20 @@ def collect_facts(root, tracker):
     ledger = read_csv(os.path.join(root, "metrics", "ledger.csv"))
     latest = {}
     for row in metrics:
-        if row.get("metric"):
-            latest[row["metric"]] = row
+        name = row.get("metric")
+        if not name:
+            continue
+        cur = latest.get(name)
+        # 按日期取最新；同一日期以后写入的为准（补录更早日期的旧数据不会顶掉新值）
+        if cur is None or (row.get("date") or "") >= (cur.get("date") or ""):
+            latest[name] = row
     totals = {}
     for row in ledger:
-        try:
-            amt = float(row.get("amount") or 0)
-        except ValueError:
-            amt = 0.0
+        amt = row_amount(row)
         cur = row.get("currency") or "?"
         kind = (row.get("kind") or "").lower()
         t = totals.setdefault(cur, {"income": 0.0, "cost": 0.0})
-        if kind.startswith("inc") or kind in ("revenue", "收入"):
+        if _is_income_kind(kind):
             t["income"] += amt
         else:
             t["cost"] += amt
@@ -956,7 +982,7 @@ def cmd_add(args):
     ref = ""
     created_path = ""
     if rtype in RECORD_TYPES:
-        rid = args.id or next_record_id(root, rtype)
+        rid = (args.id or next_record_id(root, rtype)).strip().upper()
         # ID 全局唯一：已存在任何同 ID 档案就拒绝新建，避免出现"同 ID 两份不同正文"
         existing = find_record_path(root, rid)
         if existing and not args.force:
@@ -981,7 +1007,7 @@ def cmd_add(args):
     append_daily(root, t, date, TYPE_CODE[rtype], title, body, ref)
     if rtype == "experiment" and ref:
         append_csv(os.path.join(root, "metrics", "experiments.csv"), EXP_HEADER,
-                   {"id": ref, "title": title, "status": "open", "start": date, "end": "",
+                   {"id": ref, "title": title, "status": meta["status"], "start": date, "end": "",
                     "result": "", "link": created_path})
     t["last_entry"] = date
     save_tracker(root, t)
@@ -995,7 +1021,7 @@ def cmd_add(args):
 def cmd_update(args):
     root = require_root(args)
     t = load_tracker(root)
-    rid = args.id
+    rid = (args.id or "").strip().upper()
     path = find_record_path(root, rid)
     if not path:
         die("找不到档案：%s" % rid)
@@ -1053,22 +1079,41 @@ def cmd_metric(args):
     return 0
 
 
+def normalize_ledger_kind(k):
+    """把 --kind 归一化为 income / cost；无法识别返回空串（由调用方报错）。"""
+    v = (k or "").strip().lower()
+    if v in ("income", "revenue", "收入", "营收") or v.startswith("inc"):
+        return "income"
+    if v in ("cost", "expense", "支出", "成本", "花费") or v.startswith("cost") or v.startswith("exp"):
+        return "cost"
+    return ""
+
+
 def cmd_ledger(args):
     root = require_root(args)
     t = load_tracker(root)
     date = args.date or today_str()
-    kind = "income" if args.kind.lower().startswith("inc") else "cost"
+    kind = normalize_ledger_kind(args.kind)
+    if not kind:
+        die("--kind 必须是 income 或 cost（也接受 收入/成本）；收到：%s" % (args.kind or ""))
+    amt_clean = (args.amount or "").replace(",", "").replace("，", "").strip()
+    try:
+        amt_val = float(amt_clean)
+    except ValueError:
+        die("--amount 必须是数值（例如 99 或 99.50）；收到：%s" % (args.amount or ""))
+    if not math.isfinite(amt_val):
+        die("--amount 必须是有限数值；收到：%s" % (args.amount or ""))
     cur = args.currency or t.get("currency", "USD")
     append_csv(os.path.join(root, "metrics", "ledger.csv"), LEDGER_HEADER,
-               {"date": date, "kind": kind, "amount": args.amount, "currency": cur,
+               {"date": date, "kind": kind, "amount": amt_clean, "currency": cur,
                 "channel": args.channel or "", "note": args.note or ""})
     append_daily(root, t, date, "$" if kind == "income" else "C",
-                 "%s %s %s" % ("收入" if kind == "income" else "成本", args.amount, cur),
+                 "%s %s %s" % ("收入" if kind == "income" else "成本", amt_clean, cur),
                  "- 渠道：%s%s" % (args.channel or "未知", (" . 备注：" + args.note) if args.note else ""), "")
     t["last_entry"] = date
     save_tracker(root, t)
     refresh(root, t)
-    say("[OK] %s %s %s（%s . %s）" % (kind, args.amount, cur, args.channel or "-", date))
+    say("[OK] %s %s %s（%s . %s）" % (kind, amt_clean, cur, args.channel or "-", date))
     return 0
 
 
@@ -1280,22 +1325,32 @@ def cmd_review(args):
             for r in rs:
                 L.append("- %s %s（%s）" % (r["id"], r["title"], r["status"] or "-"))
             L.append("")
-    mr = [r for r in f["metrics"] if in_range(r.get("date", ""))]
+    mr = sorted([r for r in f["metrics"] if in_range(r.get("date", ""))],
+                key=lambda r: r.get("date", ""))
     if mr:
-        first, lastv = {}, {}
+        groups = {}
         for r in mr:
-            first.setdefault(r["metric"], r["value"])
-            lastv[r["metric"]] = r["value"]
+            groups.setdefault(r["metric"], []).append(r)
         L += ["### 指标变化", "", "| 指标 | 期初 | 期末 | 单位 |", "|---|---|---|---|"]
-        for k in lastv:
-            L.append("| %s | %s | %s | %s |" % (k, first.get(k, "-"), lastv[k], mr[0].get("unit", "")))
+        for k, rows in groups.items():
+            L.append("| %s | %s | %s | %s |" % (k, rows[0].get("value", "-"), rows[-1].get("value", "-"),
+                                                rows[-1].get("unit", "")))
         L.append("")
-    lr = [r for r in f["ledger"] if in_range(r.get("date", ""))]
+    lr = sorted([r for r in f["ledger"] if in_range(r.get("date", ""))],
+                key=lambda r: r.get("date", ""))
     if lr:
-        inc = sum(float(r.get("amount") or 0) for r in lr if r.get("kind") == "income")
-        cost = sum(float(r.get("amount") or 0) for r in lr if r.get("kind") == "cost")
-        L += ["### 收支：收入 %.2f / 成本 %.2f / 净额 %.2f %s"
-              % (inc, cost, inc - cost, lr[0].get("currency", "")), ""]
+        sums = {}
+        for r in lr:
+            cur = r.get("currency") or "?"
+            d = sums.setdefault(cur, {"income": 0.0, "cost": 0.0})
+            amt = row_amount(r)
+            if _is_income_kind(r.get("kind")):
+                d["income"] += amt
+            else:
+                d["cost"] += amt
+        for cur, d in sums.items():
+            L += ["### 收支（%s）：收入 %.2f / 成本 %.2f / 净额 %.2f"
+                  % (cur, d["income"], d["cost"], d["income"] - d["cost"]), ""]
     body = ["# %s 复盘 . %s" % ("周" if args.period == "weekly" else "月", label), "",
             "> 项目：%s . 阶段：%s %s" % (t.get("project"), t.get("stage"), STAGE_NAME.get(t.get("stage", ""), "")),
             "", "\n".join(L), "", "---", "",
@@ -1401,7 +1456,8 @@ def load_sanitize_rules(root):
 
 def redact(text, rules, counter):
     for rx, rep, label in rules:
-        text, n = rx.subn(rep, text)
+        # 用函数做替换，替换文字按字面量写入：含反斜杠（如 Windows 路径 D:\data）也不会被当成转义模板
+        text, n = rx.subn(lambda m, _rep=rep: _rep, text)
         if n:
             counter[label] = counter.get(label, 0) + n
     return text
@@ -2695,7 +2751,7 @@ def health_one(d, ver):
     except Exception:
         pass
     jd = os.path.join(d, "journal")
-    days = sorted(f[:-3] for f in os.listdir(jd)) if os.path.isdir(jd) else []
+    days = sorted(f[:-3] for f in os.listdir(jd) if f.endswith(".md")) if os.path.isdir(jd) else []
     entries = 0
     for f in days:
         entries += len(re.findall(r"^###\s", read_text(os.path.join(jd, f + ".md")), re.M))
@@ -2826,8 +2882,8 @@ def build_parser():
     s.add_argument("--note", default="")
 
     s = add("ledger", "记录一笔收入/成本")
-    s.add_argument("--kind", required=True, help="income|cost")
-    s.add_argument("--amount", required=True)
+    s.add_argument("--kind", required=True, help="income|cost（也接受 收入/成本/expense）")
+    s.add_argument("--amount", required=True, help="金额，必须是数值（如 99 或 99.50）")
     s.add_argument("--currency", default="")
     s.add_argument("--channel", default="")
     s.add_argument("--note", default="")
@@ -2925,6 +2981,21 @@ HANDLERS = {
 }
 
 
+def validate_dated_args(args):
+    """校验所有带 --date 的命令参数：必须是真实存在的 YYYY-MM-DD 日期，否则干净报错退出。"""
+    d = getattr(args, "date", None)
+    if not d:
+        return
+    s = str(d).strip()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        die("--date 不是合法日期：%s（应为 YYYY-MM-DD，例如 2026-12-20）" % d)
+    try:
+        dt.datetime.strptime(s, "%Y-%m-%d")
+    except ValueError:
+        die("--date 不是合法日期：%s（应为 YYYY-MM-DD，例如 2026-12-20）" % d)
+    args.date = s
+
+
 def main(argv=None):
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -2936,6 +3007,7 @@ def main(argv=None):
     if not args.cmd:
         p.print_help()
         return 0
+    validate_dated_args(args)
     try:
         return HANDLERS[args.cmd](args) or 0
     except SystemExit:

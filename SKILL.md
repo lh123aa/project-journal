@@ -253,7 +253,7 @@ python "<SKILL>/scripts/journal.py" resume --root "<root>"
 脚本：`<SKILL>/scripts/journal.py`（Python 3，**仅标准库**，无依赖）
 一键安装：`python "<SKILL>/scripts/setup.py" --yes`（注册 + Obsidian + 起始 vault + 全局配置）
 Obsidian 安装器：`python "<SKILL>/scripts/install-obsidian.py" [--check|--dry-run|--yes]`
-统一参数：`--root <记录根目录>`（必填）；日期类参数 `--date YYYY-MM-DD`（默认本地今天）
+统一参数：`--root <记录根目录>`（必填）；日期类参数 `--date YYYY-MM-DD`（默认本地今天；非法日期如 2026-13-01 会直接报错退出，不落盘）
 
 ```bash
 # 立项
@@ -268,7 +268,7 @@ resume --root <根>                                   # 生成"补液包"（新�
 add --root <根> --type <类型> --title "标题" [--body-file f.md] [--tags a,b] [--link ADR-0001] [--status open] [--date D]
 update --root <根> --id <ID> [--status ...] [--body-file f.md | --append-file f.md] [--result ...]   # 更新档案；两文件参数同义
 metric --root <根> --name MRR --value 120 --unit USD [--source "Stripe"] [--confidence high]
-ledger --root <根> --kind income|cost --amount 99 --currency USD --channel "..." [--note "..."]
+ledger --root <根> --kind income|cost --amount 99 --currency USD --channel "..." [--note "..."]   # kind 也接受 收入/成本/expense；amount 必须是数值
 stage  --root <根> --set S3 --why "拿到首单"
 index  --root <根>                                   # 重建 INDEX.md / STATE.md
 lint   --root <根> [--strict]                        # 体检：结构/ID/密钥泄露/停滞

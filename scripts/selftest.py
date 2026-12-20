@@ -436,6 +436,102 @@ def main():
         crash_logged = any("崩溃" in (e.get("title") or "") for e in led.get("entries", []))
         check("命令崩溃时自动记录到迭代台账（exit=3）", rc == 3 and crash_logged, "rc=%s logged=%s" % (rc, crash_logged))
 
+        # ---- 系统性评估回归用例（EV-0025 ~ EV-0033）----
+        ex = os.path.join(tmp, "extra", "project-journal")
+        run(["init", "--root", ex, "--project", "Extra", "--success", "s", "--stop-loss", "x"], env=env)
+        exb = os.path.join(tmp, "extra", "body.md")
+        w(exb, "正文内容\n")
+        lcsv = os.path.join(ex, "metrics", "ledger.csv")
+
+        # EV-0025：非法金额当场拒绝、不落盘；历史脏数据也不让 review 崩溃
+        rc, out = run(["ledger", "--root", ex, "--kind", "cost", "--amount", "abc"], env=env)
+        check("ledger 拒绝非数值金额且不落盘（EV-0025）",
+              rc != 0 and "--amount" in out and len(r(lcsv).strip().splitlines()) == 1, out[-200:])
+        with open(lcsv, "a", encoding="utf-8", newline="") as f:
+            f.write("2026-12-20,cost,abc,USD,dirty,\n")
+        rc, out = run(["review", "--root", ex, "--period", "weekly", "--date", "2026-12-20", "--force"], env=env)
+        check("review 遇到非数值金额不崩溃（EV-0025）", rc == 0 and "[CRASH]" not in out, out[-300:])
+
+        # EV-0026：收入中文写法归为 income；未知 kind 报错且不落盘
+        rc, out = run(["ledger", "--root", ex, "--kind", "收入", "--amount", "50", "--date", "2026-12-20"], env=env)
+        lrows = r(lcsv).strip().splitlines()
+        rc2, out2 = run(["ledger", "--root", ex, "--kind", "乱写", "--amount", "10"], env=env)
+        check("ledger 收入写法记为 income、未知 kind 被拒绝（EV-0026）",
+              rc == 0 and any(l.startswith("2026-12-20,income,50,") for l in lrows)
+              and rc2 != 0 and "--kind" in out2 and len(r(lcsv).strip().splitlines()) == len(lrows),
+              out[-160:] + " || " + out2[-160:])
+
+        # EV-0027 / EV-0028：复盘指标表单位与期初期末、latest 按日期取值
+        mt = os.path.join(tmp, "rev", "project-journal")
+        run(["init", "--root", mt, "--project", "Rev", "--success", "s", "--stop-loss", "x"], env=env)
+        run(["metric", "--root", mt, "--name", "粉丝数", "--value", "120", "--unit", "人", "--date", "2026-12-19"], env=env)
+        run(["metric", "--root", mt, "--name", "收入", "--value", "88", "--unit", "元", "--date", "2026-12-20"], env=env)
+        run(["metric", "--root", mt, "--name", "粉丝数", "--value", "100", "--unit", "人", "--date", "2026-12-15"], env=env)
+        run(["metric", "--root", mt, "--name", "MRR", "--value", "10", "--unit", "USD", "--date", "2026-12-15"], env=env)
+        run(["metric", "--root", mt, "--name", "MRR", "--value", "5", "--unit", "USD", "--date", "2026-12-01"], env=env)
+        run(["review", "--root", mt, "--period", "weekly", "--date", "2026-12-20", "--force"], env=env)
+        rv = r(os.path.join(mt, "reviews", "weekly-2026-W51.md"))
+        check("review 指标变化表按指标取单位并按日期取期初期末（EV-0027）",
+              "| 粉丝数 | 100 | 120 | 人 |" in rv and "| 收入 | 88 | 88 | 元 |" in rv,
+              [l for l in rv.splitlines() if l.startswith("| ")][:8])
+        rc, out = run(["status", "--root", mt, "--json"], env=env)
+        try:
+            sj2 = json.loads(out)
+        except Exception:
+            sj2 = {}
+        check("最新指标按日期取值，补录旧数据不回退（EV-0028）",
+              (sj2.get("latest_metrics") or {}).get("MRR") == "10",
+              (sj2.get("latest_metrics") or {}).get("MRR"))
+
+        # EV-0029：sanitize 替换文字含反斜杠（Windows 路径）时不崩溃，按字面量替换
+        with open(os.path.join(ex, "sanitize.txt"), "a", encoding="utf-8", newline="\n") as f:
+            f.write("沙盒项目 => D:\\data\\secret\n")
+        w(exb, "关于沙盒项目的正文\n")
+        run(["add", "--root", ex, "--type", "insight", "--title", "沙盒项目认知",
+             "--body-file", exb, "--date", "2026-12-20"], env=env)
+        rc, out = run(["publish", "--root", ex, "--date", "2026-12-20"], env=env)
+        csx = r(os.path.join(ex, "publish", "2026-12-20", "CASE-STUDY.md"))
+        check("publish 脱敏替换文字含反斜杠不崩溃且按字面量替换（EV-0029）",
+              rc == 0 and "[CRASH]" not in out and "D:\\data\\secret" in csx, out[-300:])
+
+        # EV-0030：--date 非法日期当场报错，不落盘、不崩溃
+        rc, out = run(["metric", "--root", ex, "--name", "x", "--value", "1", "--date", "2026-13-01"], env=env)
+        rc2, out2 = run(["review", "--root", ex, "--date", "2026-02-30", "--force"], env=env)
+        check("--date 非法日期当场报错且不崩溃、不落盘（EV-0030）",
+              rc not in (0, 3) and "--date" in out and rc2 not in (0, 3) and "[CRASH]" not in out2
+              and not os.path.isfile(os.path.join(ex, "journal", "2026-13-01.md")),
+              out[-160:] + " || " + out2[-160:])
+
+        # EV-0031：记录 ID 大小写不敏感
+        rc, out = run(["add", "--root", ex, "--type", "decision", "--title", "大小写测试",
+                       "--id", "ADR-0001", "--body-file", exb, "--date", "2026-12-20"], env=env)
+        rc2, out2 = run(["update", "--root", ex, "--id", "adr-0001", "--status", "proposed",
+                         "--date", "2026-12-20"], env=env)
+        dr = r(os.path.join(ex, "records", "decisions", "ADR-0001-record.md"))
+        check("记录 ID 大小写不敏感（EV-0031）", rc == 0 and rc2 == 0 and "status: proposed" in dr, out2[-200:])
+
+        # EV-0032：add experiment 保留 --status 到 experiments.csv
+        run(["add", "--root", ex, "--type", "experiment", "--title", "已完成实验", "--status", "done",
+             "--body-file", exb, "--date", "2026-12-20"], env=env)
+        ecsv = r(os.path.join(ex, "metrics", "experiments.csv"))
+        check("add experiment 保留 --status 到 experiments.csv（EV-0032）",
+              ",已完成实验,done," in ecsv, ecsv[-200:])
+
+        # EV-0033：health 只统计 .md 日记文件
+        hx = os.path.join(tmp, "hx")
+        hroot = os.path.join(hx, "project-journal")
+        run(["init", "--root", hroot, "--project", "Hx", "--success", "s", "--stop-loss", "x"], env=env)
+        run(["metric", "--root", hroot, "--name", "x", "--value", "1", "--date", "2026-12-20"], env=env)
+        w(os.path.join(hroot, "journal", "notes.txt"), "x\n")
+        rc, out = run(["health", "--root", hx, "--json"], env=env)
+        try:
+            hrows = json.loads(out)
+        except Exception:
+            hrows = []
+        check("health 只统计 .md 日记文件（EV-0033）",
+              rc == 0 and len(hrows) == 1 and hrows[0].get("journal_days") == 1 and hrows[0].get("entries") == 1,
+              out[-240:])
+
         rc, out = run(["doctor"], env=env)
         check("doctor 自检通过", rc == 0, out[-400:])
 

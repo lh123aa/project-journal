@@ -5,6 +5,51 @@
 
 <!-- CHANGELOG:INSERT -->
 
+## [1.6.11] - 2026-12-20
+- health_one 统计 journal 时只计 .md 文件，与 scan_days 口径一致；新增回归用例。（EV-0033）
+- 类别 / 严重度：bug / low
+- 台账：evolution/LEDGER.md 的 EV-0033
+
+## [1.6.10] - 2026-12-20
+- cmd_add 写 experiments.csv 时使用档案实际 status（不再硬编码 open）；新增回归用例。（EV-0032）
+- 类别 / 严重度：bug / low
+- 台账：evolution/LEDGER.md 的 EV-0032
+
+## [1.6.9] - 2026-12-20
+- 记录 ID 统一归一化为大写：find_record_path / cmd_add / cmd_update / next_record_id 均大小写不敏感；新增回归用例。（EV-0031）
+- 类别 / 严重度：usability / low
+- 台账：evolution/LEDGER.md 的 EV-0031
+
+## [1.6.8] - 2026-12-20
+- main 入口统一校验所有 --date 参数为合法 YYYY-MM-DD（严格格式并校验真实日历日），非法日期干净报错退出、不落盘、不崩溃；同步 SKILL.md；新增回归用例。（EV-0030）
+- 类别 / 严重度：bug / medium
+- 台账：evolution/LEDGER.md 的 EV-0030
+
+## [1.6.7] - 2026-12-20
+- redact 改用函数式替换，sanitize.txt 的替换文字按字面量写入，含反斜杠（如 Windows 路径）不再触发 re.error；新增回归用例。（EV-0029）
+- 类别 / 严重度：bug / high
+- 台账：evolution/LEDGER.md 的 EV-0029
+
+## [1.6.6] - 2026-12-20
+- collect_facts 的 latest 改为按指标日期取最新（同日期以后写入为准），补录旧日期数据不再顶掉最新值，STATE/status/publish/视图同步生效；新增回归用例。（EV-0028）
+- 类别 / 严重度：bug / medium
+- 台账：evolution/LEDGER.md 的 EV-0028
+
+## [1.6.5] - 2026-12-20
+- review 指标变化表按指标分组并按日期排序，期初/期末取该指标首末值、单位取该指标自身单位；新增回归用例。（EV-0027）
+- 类别 / 严重度：bug / medium
+- 台账：evolution/LEDGER.md 的 EV-0027
+
+## [1.6.4] - 2026-12-20
+- ledger 的 --kind 统一归一化：income/inc/收入/revenue 记为 income，cost/expense/支出/成本 记为 cost，其余报错退出；同步 SKILL.md 说明；新增回归用例。（EV-0026）
+- 类别 / 严重度：logic / medium
+- 台账：evolution/LEDGER.md 的 EV-0026
+
+## [1.6.3] - 2026-12-20
+- ledger 校验 --amount 必须为有限数值（非法输入当场报错退出、不落盘）；review 汇总改用安全金额解析，历史脏数据不再导致崩溃；新增 2 条回归用例。（EV-0025）
+- 类别 / 严重度：bug / high
+- 台账：evolution/LEDGER.md 的 EV-0025
+
 ## [1.6.2] - 2026-10-21
 - 修复 LEDGER.md 顶部版本落后一个 release：ledger_md 优先使用台账版本号，并新增第 52 项回归用例。（EV-0024）
 - 类别 / 严重度：bug / low
